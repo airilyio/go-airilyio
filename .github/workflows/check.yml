@@ -1,0 +1,55 @@
+name: Check Go SDK
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: '0.12.5'
+          python-version: '3.11'
+          enable-cache: false
+      - name: Verify the published API and Go coverage
+        run: |
+          bash openapi/verify.sh
+          uv run --with openapi-spec-validator==0.9.0 python openapi/check.py
+      - name: Check the module path, version and formatting
+        run: |
+          test "$(go list -m)" = github.com/airilyio/go-airilyio
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" =~ ^v[01]\.[0-9]+\.[0-9]+$ ]]
+            test "$(go doc -short Version)" = "const Version = \"${GITHUB_REF_NAME#v}\""
+          fi
+          go mod tidy -diff
+          go mod verify
+          test -z "$(gofmt -l .)"
+      - name: Test and build
+        run: |
+          go test -race ./...
+          go vet ./...
+          go build ./...
+      - name: Build the README example as an application
+        run: |
+          app=$(mktemp -d)
+          sed -n '/^```go$/,/^```$/p' README.md | sed '1d;$d' > "$app/main.go"
+          cd "$app"
+          go mod init example.com/inventory
+          go mod edit -replace "github.com/airilyio/go-airilyio=$GITHUB_WORKSPACE"
+          go get github.com/airilyio/go-airilyio@v0.0.0
+          go build .
+      - name: Check for known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...

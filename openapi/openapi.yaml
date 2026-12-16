@@ -1,0 +1,723 @@
+openapi: 3.1.0
+info:
+  title: airily.io developer API
+  description: >-
+    Use the API origin supplied by your deployment. Each request requires a current
+    human access token issued by its platform identity service. Account membership
+    and the relevant grant are checked on each call. The billing ledger here is
+    for test data. Provisioning depends on the deployment and available capacity.
+  version: 0.1.0
+paths:
+  /api/v1/accounts:
+    get:
+      operationId: listAccounts
+      summary: List accounts visible to the current platform user
+      security:
+        - PlatformPrincipal: []
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+        - in: query
+          name: after
+          description: The previous page's next_cursor, revalidated for the current user.
+          schema: { type: string, minLength: 1, maxLength: 96 }
+      responses:
+        "200":
+          description: A page of currently authorized airily.io accounts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [accounts]
+                    properties:
+                      accounts:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/Account'
+                      next_cursor: { type: string }
+        "400":
+          description: Invalid query or cursor.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        "401":
+          description: A current platform human access token is required.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        "503":
+          description: A required dependency is unavailable. The response contains no accounts.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/accounts/{account_id}/instances:
+    parameters:
+      - $ref: '#/components/parameters/AccountID'
+    post:
+      operationId: createInstance
+      summary: Submit or replay an instance creation request
+      description: >-
+        An isolated airily.io operator can enable local Scoplen Team or EvenRel provisioning for development.
+        Team provisioning here is loopback only and does not charge or reserve a balance.
+        The hosted Personal profile grants each User one free Shared instance across all Spaces.
+        After that allocation a new request here returns 409 PERSONAL_ALREADY_ALLOCATED.
+        Additional paid instances require a confirmed quote through the Console.
+        The API retains the original placement on replay.
+      security:
+        - PlatformPrincipal: []
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          description: Stable for this request and scoped to the account and current user.
+          schema: { type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,95}$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [product, offering, region, name]
+              additionalProperties: false
+              properties:
+                product: { type: string }
+                offering: { type: string }
+                region: { type: string, maxLength: 63, pattern: '^[a-z][a-z0-9]*(-[a-z0-9]+)*$' }
+                availability_zone:
+                  type: [string, 'null']
+                  pattern: '^[a-z][a-z0-9]*(-[a-z0-9]+)*$'
+                  maxLength: 63
+                  description: Omit or pass null for local-a in the local Region or the configured service zone for hosted Personal.
+                name: { type: string, minLength: 1, maxLength: 120 }
+              oneOf:
+                - properties:
+                    product: { const: scoplen }
+                    offering: { enum: [personal, team] }
+                - properties:
+                    product: { const: auth }
+                    offering: { const: instance }
+      responses:
+        "202":
+          description: The original instance and operation, with their current state on replay.
+          headers:
+            Location:
+              schema: { type: string, format: uri-reference }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [instance, operation]
+                    properties:
+                      instance: { $ref: '#/components/schemas/Instance' }
+                      operation: { $ref: '#/components/schemas/Operation' }
+        "400": { $ref: '#/components/responses/RequestError' }
+        "401": { $ref: '#/components/responses/RequestError' }
+        "403": { $ref: '#/components/responses/RequestError' }
+        "404": { $ref: '#/components/responses/RequestError' }
+        "409": { $ref: '#/components/responses/RequestError' }
+        "429":
+          description: Hosted Personal capacity is exhausted or the authenticated user has reached the Personal activation request limit.
+          headers:
+            Retry-After:
+              description: Seconds to wait after a Personal activation rate limit.
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "503": { $ref: '#/components/responses/RequestError' }
+    get:
+      operationId: listInstances
+      summary: List instances in a currently authorized account
+      security:
+        - PlatformPrincipal: []
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+        - in: query
+          name: after
+          description: Previous page's next_cursor, scoped to this account.
+          schema: { type: string, minLength: 1, maxLength: 96 }
+      responses:
+        "200":
+          description: A page of instances.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [instances]
+                    properties:
+                      instances:
+                        type: array
+                        items: { $ref: '#/components/schemas/Instance' }
+                      next_cursor: { type: string }
+        "400": { $ref: '#/components/responses/RequestError' }
+        "401": { $ref: '#/components/responses/RequestError' }
+        "404": { $ref: '#/components/responses/RequestError' }
+        "503": { $ref: '#/components/responses/RequestError' }
+  /api/v1/accounts/{account_id}/instances/{instance_id}:
+    parameters:
+      - $ref: '#/components/parameters/AccountID'
+      - in: path
+        name: instance_id
+        required: true
+        description: The instance ID or the assigned Personal Shared IUI.
+        schema: { $ref: '#/components/schemas/InstanceIdentifier' }
+    get:
+      operationId: getInstance
+      security:
+        - PlatformPrincipal: []
+      responses:
+        "200":
+          description: The instance state, verified endpoint and observed runtime image when available.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/Instance' }
+        "401": { $ref: '#/components/responses/RequestError' }
+        "404": { $ref: '#/components/responses/RequestError' }
+        "503": { $ref: '#/components/responses/RequestError' }
+  /api/v1/accounts/{account_id}/instances/{instance_id}/organization-bindings:
+    parameters:
+      - $ref: '#/components/parameters/AccountID'
+      - $ref: '#/components/parameters/InstanceID'
+    post:
+      operationId: startTeamOrganizationBinding
+      description: Start or recover the original five-minute binding attempt for a ready Scoplen Team allocation. Requires current membership and the instance-scoped cloud.instances:bind_organization grant. Send an empty body.
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,95}$' }
+      security:
+        - PlatformPrincipal: []
+      responses:
+        "201":
+          description: The original attempt and trusted native Console link.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/TeamOrganizationBindingAttempt' }
+        "400": { $ref: '#/components/responses/RequestError' }
+        "401": { $ref: '#/components/responses/RequestError' }
+        "404": { $ref: '#/components/responses/RequestError' }
+        "409": { $ref: '#/components/responses/RequestError' }
+        "503": { $ref: '#/components/responses/RequestError' }
+  /api/v1/accounts/{account_id}/instances/{instance_id}/organization-bindings/{attempt_id}/complete:
+    parameters:
+      - $ref: '#/components/parameters/AccountID'
+      - $ref: '#/components/parameters/InstanceID'
+      - in: path
+        name: attempt_id
+        required: true
+        schema: { $ref: '#/components/schemas/BindingUUID' }
+    post:
+      operationId: completeTeamOrganizationBinding
+      description: Redeem a native receipt or return the existing association for this exact attempt and current original airily.io actor. Send an empty body.
+      security:
+        - PlatformPrincipal: []
+      responses:
+        "200":
+          description: The recorded association.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/TeamOrganizationBinding' }
+        "202":
+          description: The native Owner confirmation remains pending. Retry this attempt.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [status]
+                    properties:
+                      status: { const: pending }
+        "400": { $ref: '#/components/responses/RequestError' }
+        "401": { $ref: '#/components/responses/RequestError' }
+        "404": { $ref: '#/components/responses/RequestError' }
+        "409": { $ref: '#/components/responses/RequestError' }
+        "503": { $ref: '#/components/responses/RequestError' }
+  /api/v1/accounts/{account_id}/instances/{instance_id}/organization-binding:
+    parameters:
+      - $ref: '#/components/parameters/AccountID'
+      - $ref: '#/components/parameters/InstanceID'
+    get:
+      operationId: getTeamOrganizationBinding
+      description: Read the recorded association under current airily.io membership and instance read authorization. The result is historical attribution.
+      security:
+        - PlatformPrincipal: []
+      responses:
+        "200":
+          description: The association or null for an unbound Team allocation.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    oneOf:
+                      - $ref: '#/components/schemas/TeamOrganizationBinding'
+                      - type: 'null'
+        "400": { $ref: '#/components/responses/RequestError' }
+        "401": { $ref: '#/components/responses/RequestError' }
+        "404": { $ref: '#/components/responses/RequestError' }
+        "503": { $ref: '#/components/responses/RequestError' }
+  /api/v1/accounts/{account_id}/operations/{operation_id}:
+    parameters:
+      - $ref: '#/components/parameters/AccountID'
+      - in: path
+        name: operation_id
+        required: true
+        schema: { type: string }
+    get:
+      operationId: getOperation
+      security:
+        - PlatformPrincipal: []
+      responses:
+        "200":
+          description: The persisted operation state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/Operation' }
+        "401": { $ref: '#/components/responses/RequestError' }
+        "404": { $ref: '#/components/responses/RequestError' }
+        "503": { $ref: '#/components/responses/RequestError' }
+  /api/v1/accounts/{account_id}/usage:
+    parameters:
+      - $ref: '#/components/parameters/AccountID'
+    get:
+      operationId: listUsageEvents
+      summary: List recorded usage facts for the account
+      description: Requires current airily.io membership and platform EvenRel permission `cloud.usage:read`. Results are ordered by occurrence time and a stable event position. Restart pagination to include newly imported earlier facts.
+      security:
+        - PlatformPrincipal: []
+      parameters:
+        - in: query
+          name: product
+          schema: { type: string, enum: [scoplen, auth] }
+        - in: query
+          name: instance_id
+          schema: { $ref: '#/components/schemas/InstanceIdentifier' }
+        - in: query
+          name: meter
+          schema: { type: string, pattern: '^[a-z][a-z0-9_]{0,63}$' }
+        - in: query
+          name: source
+          description: Exact metering source. Supply with event_id. Other filters and the account scope still apply.
+          schema: { type: string, pattern: '^[a-z][a-z0-9_]{0,63}$' }
+        - in: query
+          name: event_id
+          description: Exact event identifier within source. Supply both fields to trace a usage charge to its original measurement.
+          schema: { type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$' }
+        - in: query
+          name: from
+          description: Inclusive occurrence time in UTC with at most six fractional digits.
+          schema: { type: string, format: date-time }
+        - in: query
+          name: to
+          description: Exclusive occurrence time in UTC with at most six fractional digits. Must be later than `from` when both are supplied.
+          schema: { type: string, format: date-time }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+        - in: query
+          name: after
+          description: Previous `next_cursor`, scoped to this account and the requested filters.
+          schema: { type: string, pattern: '^use_[a-f0-9]{32}$' }
+      responses:
+        "200":
+          description: A page of observed quantities, without prices or amounts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [events]
+                    properties:
+                      events:
+                        type: array
+                        items: { $ref: '#/components/schemas/UsageEvent' }
+                      next_cursor: { type: string }
+        "400": { $ref: '#/components/responses/RequestError' }
+        "401": { $ref: '#/components/responses/RequestError' }
+        "404": { $ref: '#/components/responses/RequestError' }
+        "503": { $ref: '#/components/responses/RequestError' }
+  /api/v1/accounts/{account_id}/billing/ledger:
+    parameters:
+      - $ref: '#/components/parameters/AccountID'
+    get:
+      operationId: getBillingLedger
+      description: View the isolated test statement and reserved and available balances with current membership and cloud.billing:read. Enabled on a loopback airily.io development server with test billing enabled.
+      security:
+        - PlatformPrincipal: []
+      parameters:
+        - in: query
+          name: after
+          schema: { type: string, pattern: '^ble_[a-f0-9]{32}$' }
+          description: Entry cursor issued for this account's test ledger.
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        "200":
+          description: The current exact USD test balance and an ordered page of immutable entries.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/TestBillingLedger' }
+        "400": { $ref: '#/components/responses/RequestError' }
+        "401": { $ref: '#/components/responses/RequestError' }
+        "404": { $ref: '#/components/responses/RequestError' }
+        "503": { $ref: '#/components/responses/RequestError' }
+components:
+  parameters:
+    AccountID:
+      in: path
+      name: account_id
+      required: true
+      schema: { type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,95}$' }
+    InstanceID:
+      in: path
+      name: instance_id
+      required: true
+      schema: { $ref: '#/components/schemas/InstanceIdentifier' }
+  responses:
+    RequestError:
+      description: Invalid request, unauthenticated principal, inaccessible resource, conflict, or unavailable required dependency.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  securitySchemes:
+    PlatformPrincipal:
+      type: http
+      scheme: bearer
+      description: Human access token issued for the platform EvenRel principal plane.
+  schemas:
+    InstanceIdentifier:
+      type: string
+      pattern: '^(ins_[a-f0-9]{32}|i-spl-[st][a-z0-9]{17}|i-spl-ha[a-z0-9]{16})$'
+    TestBillingLedger:
+      type: object
+      required: [account_id, entry_count, book, currency, balance, reserved, available, entries]
+      properties:
+        account_id: { type: string }
+        entry_count:
+          type: integer
+          minimum: 0
+          description: Total entries in this Space and book at the time the page was read.
+        book: { const: test }
+        currency: { const: USD }
+        balance:
+          description: Posted USD balance for the entire statement.
+          $ref: '#/components/schemas/TestBillingUnsignedAmount'
+        reserved:
+          description: USD amount allocated to open budgets.
+          $ref: '#/components/schemas/TestBillingUnsignedAmount'
+        available:
+          description: USD amount available after subtracting open budgets.
+          $ref: '#/components/schemas/TestBillingUnsignedAmount'
+        reservation_warning:
+          type: object
+          description: Present when an open reservation exceeds available credit. Compares a new reservation of the same amount independently for each row. Existing holds remain funded.
+          required: [count, reservations]
+          properties:
+            count:
+              type: integer
+              minimum: 1
+              description: Number of matching open reservations across the account and book, independent of transaction pagination.
+            reservations:
+              type: array
+              minItems: 1
+              maxItems: 5
+              description: Largest matching reservations first, then budget ID in ascending order.
+              items:
+                type: object
+                required: [budget_id, instance_id, amount, shortfall]
+                properties:
+                  budget_id: { type: string, pattern: '^bud_[a-f0-9]{32}$' }
+                  instance_id: { type: string }
+                  amount: { $ref: '#/components/schemas/TestBillingUnsignedAmount' }
+                  shortfall:
+                    description: Additional USD needed for another reservation of this size at the time of the read.
+                    $ref: '#/components/schemas/TestBillingUnsignedAmount'
+        entries:
+          type: array
+          items: { $ref: '#/components/schemas/TestBillingEntry' }
+        next_cursor: { type: string, pattern: '^ble_[a-f0-9]{32}$' }
+    TestBillingUnsignedAmount:
+      type: string
+      pattern: '^(0|[1-9][0-9]*)(\.[0-9]{1,18})?$'
+    BillingPrice:
+      type: object
+      description: The immutable price version used when the debit was posted. Quantity and USD unit price are exact decimal strings. A one-time instance purchase has quantity 1 and no metering interval.
+      required: [product, offering, region, meter, unit, unit_price, quantity, effective_at]
+      properties:
+        product: { type: string, enum: [scoplen, auth] }
+        offering: { type: string, enum: [personal, team, instance] }
+        region: { type: string }
+        meter: { type: string }
+        unit: { type: string }
+        unit_price: { $ref: '#/components/schemas/TestBillingUnsignedAmount' }
+        quantity: { $ref: '#/components/schemas/TestBillingUnsignedAmount' }
+        effective_at: { type: string, format: date-time }
+        interval_start: { type: string, format: date-time }
+        interval_end: { type: string, format: date-time }
+    TestLeaseSettlement:
+      type: object
+      description: Original multi-run test lease settlement. Each run posts a separate debit against its own reservation. Compare the lease total across pages using the lease ID.
+      required: [lease_id, primary_budget_id, position, run_count, exact_amount]
+      properties:
+        lease_id: { type: string, pattern: '^bls_[a-f0-9]{32}$' }
+        primary_budget_id: { type: string, pattern: '^bud_[a-f0-9]{32}$' }
+        position: { type: integer, minimum: 1, description: One-based chronological position within the lease. }
+        run_count: { type: integer, minimum: 2 }
+        exact_amount:
+          description: Sum of original debits in USD before reversals. This is a reference total and does not affect the balance again.
+          $ref: '#/components/schemas/TestBillingUnsignedAmount'
+    TestPlatformExposure:
+      type: object
+      description: Reference valuation of the verified post-expiry interval at local test rates. Excluded from the debit and any lease total. The upper bound uses the highest rate within this observation only.
+      required: [currency, exact_amount, peak_unit_price, observed_upper_bound, expiry_to_observation_seconds, segments]
+      properties:
+        currency: { const: USD }
+        exact_amount: { $ref: '#/components/schemas/TestBillingUnsignedAmount' }
+        peak_unit_price: { $ref: '#/components/schemas/TestBillingUnsignedAmount' }
+        observed_upper_bound: { $ref: '#/components/schemas/TestBillingUnsignedAmount' }
+        expiry_to_observation_seconds:
+          description: Elapsed time from expiry to recording the observation, including collection delay.
+          $ref: '#/components/schemas/TestBillingUnsignedAmount'
+        segments:
+          type: array
+          minItems: 1
+          description: Consecutive intervals in chronological order from lease expiry to the measured end of the run.
+          items:
+            type: object
+            required: [interval_start, interval_end, seconds, price_version_id, price_effective_at, unit_price, exact_amount]
+            properties:
+              interval_start: { type: string, format: date-time }
+              interval_end: { type: string, format: date-time }
+              seconds: { $ref: '#/components/schemas/TestBillingUnsignedAmount' }
+              price_version_id: { type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,95}$' }
+              price_effective_at: { type: string, format: date-time }
+              unit_price: { $ref: '#/components/schemas/TestBillingUnsignedAmount' }
+              exact_amount: { $ref: '#/components/schemas/TestBillingUnsignedAmount' }
+    TestLeaseOverrun:
+      type: object
+      description: Full observed run and unbilled time in seconds. Pricing covers the interval through expiry. On a multi-run settlement only the final position may have an overrun, with the same lease ID. Older receipts can lack a platform estimate.
+      required: [lease_id, observed_quantity, observed_interval_start, observed_interval_end, unbilled_seconds]
+      properties:
+        lease_id: { type: string, pattern: '^bls_[a-f0-9]{32}$' }
+        observed_quantity: { $ref: '#/components/schemas/TestBillingUnsignedAmount' }
+        observed_interval_start: { type: string, format: date-time }
+        observed_interval_end: { type: string, format: date-time }
+        unbilled_seconds: { $ref: '#/components/schemas/TestBillingUnsignedAmount' }
+        platform_exposure: { $ref: '#/components/schemas/TestPlatformExposure' }
+    TestBillingEntry:
+      type: object
+      required: [id, kind, reference, amount, recorded_at]
+      properties:
+        id: { type: string, pattern: '^ble_[a-f0-9]{32}$' }
+        kind: { type: string, enum: [credit, credit_reversal, budget_release, usage_charge, usage_charge_reversal, instance_charge] }
+        reference: { type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$' }
+        amount:
+          description: Exact signed USD change. An unused budget release has zero cash movement.
+          type: string
+          pattern: '^-?(0|[1-9][0-9]*)(\.[0-9]{1,18})?$'
+        reverses_id: { type: string, pattern: '^ble_[a-f0-9]{32}$' }
+        instance_id: { $ref: '#/components/schemas/InstanceIdentifier' }
+        budget_id: { type: string, pattern: '^bud_[a-f0-9]{32}$' }
+        source: { type: string, pattern: '^[a-z][a-z0-9_]{0,63}$' }
+        event_id: { type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$' }
+        price_version_id: { type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,95}$' }
+        pricing: { $ref: '#/components/schemas/BillingPrice' }
+        lease_settlement: { $ref: '#/components/schemas/TestLeaseSettlement' }
+        lease_overrun: { $ref: '#/components/schemas/TestLeaseOverrun' }
+        recorded_at: { type: string, format: date-time }
+      allOf:
+        - if:
+            anyOf:
+              - required: [lease_settlement]
+              - required: [lease_overrun]
+          then:
+            properties:
+              kind: { const: usage_charge }
+        - if:
+            required: [lease_overrun]
+          then:
+            properties:
+              source: { const: scoplen_local_docker }
+              pricing:
+                properties:
+                  product: { const: scoplen }
+                  offering: { const: team }
+                  unit: { const: seconds }
+        - if:
+            properties:
+              kind: { enum: [credit_reversal, usage_charge_reversal] }
+          then:
+            required: [reverses_id]
+        - if:
+            properties:
+              kind: { enum: [budget_release, usage_charge] }
+          then:
+            required: [budget_id, instance_id]
+        - if:
+            properties:
+              kind: { const: usage_charge }
+          then:
+            required: [source, event_id, price_version_id, pricing]
+            properties:
+              pricing:
+                required: [interval_start, interval_end]
+        - if:
+            properties:
+              kind: { const: instance_charge }
+          then:
+            required: [instance_id, price_version_id, pricing]
+    Account:
+      type: object
+      required: [id, name, kind]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        kind: { type: string, enum: [personal, organization] }
+    Instance:
+      type: object
+      required: [id, account_id, product, offering, region, availability_zone, name, desired_state, observed_state]
+      properties:
+        id: { $ref: '#/components/schemas/InstanceIdentifier' }
+        iui:
+          type: string
+          pattern: '^i-spl-s[a-z0-9]{17}$'
+          description: Assigned Personal Shared identifier. A relocated legacy instance keeps its original internal ID.
+        account_id: { type: string }
+        product: { type: string }
+        offering: { type: string }
+        region: { type: string, maxLength: 63, pattern: '^[a-z][a-z0-9]*(-[a-z0-9]+)*$' }
+        availability_zone:
+          type: string
+          pattern: '^[a-z][a-z0-9]*(-[a-z0-9]+)*$'
+          maxLength: 63
+          description: The instance's assigned availability zone for provisioning and recovery.
+        name: { type: string }
+        desired_state: { const: running }
+        observed_state: { type: string, enum: [pending, starting, running, attention, failed] }
+        endpoint: { type: string, format: uri }
+        runtime_image:
+          description: Verified local Docker image ID published after HTTPS readiness.
+          type: string
+          pattern: '^sha256:[a-f0-9]{64}$'
+      oneOf:
+        - properties:
+            product: { const: scoplen }
+            offering: { enum: [personal, team] }
+        - properties:
+            product: { const: auth }
+            offering: { const: instance }
+    BindingUUID:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+    TeamOrganizationBindingAttempt:
+      type: object
+      required: [id, cloud_origin, deployment_origin, allocation_id, cloud_account_id, expires_at, console_url]
+      properties:
+        id: { $ref: '#/components/schemas/BindingUUID' }
+        cloud_origin: { type: string, format: uri }
+        deployment_origin: { type: string, format: uri }
+        allocation_id: { type: string }
+        cloud_account_id: { type: string }
+        expires_at: { type: string, format: date-time }
+        console_url: { type: string, format: uri }
+    TeamOrganizationBinding:
+      type: object
+      required: [instance_id, cloud_account_id, attempt_id, deployment_origin, organization_id, redeemed_at, bound_at]
+      properties:
+        instance_id: { type: string }
+        cloud_account_id: { type: string }
+        attempt_id: { $ref: '#/components/schemas/BindingUUID' }
+        deployment_origin: { type: string, format: uri }
+        organization_id: { $ref: '#/components/schemas/BindingUUID' }
+        redeemed_at: { type: string, format: date-time }
+        bound_at: { type: string, format: date-time }
+    Operation:
+      type: object
+      required: [id, instance_id, status, created_at]
+      properties:
+        id: { type: string }
+        instance_id: { $ref: '#/components/schemas/InstanceIdentifier' }
+        status: { type: string, enum: [queued, running, succeeded, failed] }
+        error_code:
+          type: string
+          enum: [AUTHORIZATION_UNAVAILABLE, AUTHORIZATION_REVOKED, CAPACITY_UNAVAILABLE, RUNTIME_CONFLICT, RUNTIME_UNAVAILABLE]
+        created_at: { type: string, format: date-time }
+    UsageEvent:
+      type: object
+      required: [source, event_id, account_id, instance_id, product, meter, quantity, unit, occurred_at, interval_start, interval_end, schema_version]
+      properties:
+        source: { type: string, pattern: '^[a-z][a-z0-9_]{0,63}$' }
+        event_id: { type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$' }
+        account_id: { type: string }
+        instance_id: { $ref: '#/components/schemas/InstanceIdentifier' }
+        product: { type: string, enum: [scoplen, auth] }
+        meter: { type: string, pattern: '^[a-z][a-z0-9_]{0,63}$' }
+        quantity:
+          description: Nonnegative exact base-10 quantity. Trailing fractional zeroes are omitted.
+          type: string
+          pattern: '^(0|[1-9][0-9]{0,19})(\.[0-9]{1,9})?$'
+        unit: { type: string, pattern: '^[a-z][a-z0-9_]{0,63}$' }
+        occurred_at: { type: string, format: date-time }
+        interval_start: { type: string, format: date-time }
+        interval_end: { type: string, format: date-time }
+        schema_version: { const: 1 }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code]
+          properties:
+            code:
+              type: string
+              enum: [INVALID_QUERY, INVALID_CURSOR, INVALID_REQUEST, INVALID_AVAILABILITY_ZONE, UNAUTHENTICATED, NOT_FOUND, IDEMPOTENCY_CONFLICT, ORGANIZATION_BINDING_CONFLICT, OFFERING_UNAVAILABLE, PERSONAL_ALREADY_ALLOCATED, PERSONAL_CAPACITY_EXHAUSTED, PERSONAL_ACTIVATION_RATE_LIMITED, UNAVAILABLE]
