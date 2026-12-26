@@ -142,7 +142,7 @@ func TestTeamBinding(t *testing.T) {
 				t.Error("missing idempotency key")
 			}
 			w.WriteHeader(201)
-			fmt.Fprintf(w, `{"data":{"id":"%s","cloud_origin":"https://service.invalid","deployment_origin":"https://native.invalid","allocation_id":"%s","cloud_account_id":"acct","expires_at":"2026-02-12T12:00:00Z","console_url":"https://native.invalid/bind-team#%s"}}`, attemptID, testID, attemptID)
+			fmt.Fprintf(w, `{"data":{"id":"%s","cloud_origin":"https://service.invalid","deployment_origin":"https://native.invalid","allocation_id":"%s","cloud_account_id":"acct","expires_at":"2026-02-12T12:00:00Z","console_url":"https://service.invalid/scoplen/instances/%s"}}`, attemptID, testID, testID)
 		case "POST " + path + "s/" + attemptID + "/complete":
 			if r.Header.Get("Idempotency-Key") != "" {
 				t.Error("completion must use the attempt ID only")
@@ -164,7 +164,7 @@ func TestTeamBinding(t *testing.T) {
 		t.Fatal("expected unbound", err)
 	}
 	attempt, err := c.StartTeamOrganizationBinding(ctx, "acct", testID, "link-1")
-	if err != nil || attempt.ID != attemptID || strings.Contains(fmt.Sprintf("%#v", attempt), "bind-team") {
+	if err != nil || attempt.ID != attemptID || strings.Contains(fmt.Sprintf("%#v", attempt), "/scoplen/instances/") {
 		t.Fatal("invalid or unsafe attempt", err)
 	}
 	pending, err := c.CompleteTeamOrganizationBinding(ctx, "acct", testID, attemptID)
@@ -174,6 +174,21 @@ func TestTeamBinding(t *testing.T) {
 	done, err := c.CompleteTeamOrganizationBinding(ctx, "acct", testID, attemptID)
 	if err != nil || done.AttemptID != attemptID || done.OrganizationID == "" {
 		t.Fatal("expected association", err)
+	}
+}
+
+func TestTeamBindingRequiresCloudInstanceURL(t *testing.T) {
+	for _, target := range []string{
+		"https://native.invalid/bind-team#" + attemptID,
+		"https://service.invalid/scoplen/instances/other",
+	} {
+		c := setup(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(201)
+			fmt.Fprintf(w, `{"data":{"id":"%s","cloud_origin":"https://service.invalid","deployment_origin":"https://native.invalid","allocation_id":"%s","cloud_account_id":"acct","expires_at":"2026-02-12T12:00:00Z","console_url":"%s"}}`, attemptID, testID, target)
+		})
+		_, err := c.StartTeamOrganizationBinding(t.Context(), "acct", testID, "link-1")
+		checkError(t, err, "INVALID_RESPONSE", true)
 	}
 }
 

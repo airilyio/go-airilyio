@@ -17,7 +17,7 @@ type TeamOrganizationBindingAttempt struct {
 	AllocationID     string    `json:"allocation_id"`
 	CloudAccountID   string    `json:"cloud_account_id"`
 	ExpiresAt        time.Time `json:"expires_at"`
-	// Only deliver this link privately to the native organization owner.
+	// Share this airily.io Console link privately with the organization owner.
 	ConsoleURL string `json:"console_url,omitempty"`
 }
 
@@ -59,7 +59,7 @@ func (c *Client) StartTeamOrganizationBinding(ctx context.Context, account, inst
 	r := request{path: accounts + "/" + account + "/instances/" + instance + "/organization-bindings", key: key, accepted: 201}
 	return call(ctx, c, r, func(a TeamOrganizationBindingAttempt, _ int) bool {
 		return uuid.MatchString(a.ID) && validOrigin(a.CloudOrigin) && validOrigin(a.DeploymentOrigin) && a.AllocationID == instance &&
-			a.CloudAccountID == account && !a.ExpiresAt.IsZero() && a.ConsoleURL == a.DeploymentOrigin+"/bind-team#"+a.ID
+			a.CloudAccountID == account && !a.ExpiresAt.IsZero() && a.ConsoleURL == a.CloudOrigin+"/scoplen/instances/"+instance
 	})
 }
 
