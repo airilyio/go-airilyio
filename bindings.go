@@ -2,13 +2,56 @@ package airilyio
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
+	"net/netip"
+	"net/url"
 	"regexp"
+	"strconv"
+	"strings"
 	"time"
 )
 
 var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+var bindingHostLabel = regexp.MustCompile(`^[a-z0-9_][a-z0-9_-]{0,62}$`)
+var numericSuffix = regexp.MustCompile(`^(?:[0-9]+|0x[0-9a-f]*)$`)
+
+// Hosted links must use canonical HTTPS origins, even when the SDK itself
+// talks to a loopback API. Do not let a browser reinterpret an address.
+func validBindingOrigin(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || len(raw) > 253 || raw != "https://"+u.Host || strings.HasSuffix(raw, ":") {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 || n == 443 || port != strconv.FormatUint(n, 10) {
+			return false
+		}
+	}
+	host := u.Hostname()
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if strings.HasPrefix(u.Host, "[") != ip.Is6() {
+			return false
+		}
+		if ip.Is4In6() {
+			v4 := ip.Unmap().As4()
+			return host == fmt.Sprintf("::ffff:%x:%x", binary.BigEndian.Uint16(v4[:2]), binary.BigEndian.Uint16(v4[2:]))
+		}
+		return host == ip.String()
+	}
+	labels := strings.Split(strings.TrimSuffix(host, "."), ".")
+	if strings.HasPrefix(u.Host, "[") || numericSuffix.MatchString(labels[len(labels)-1]) {
+		return false
+	}
+	for _, label := range labels {
+		if !bindingHostLabel.MatchString(label) || strings.HasSuffix(label, "-") {
+			return false
+		}
+	}
+	return true
+}
 
 type TeamOrganizationBindingAttempt struct {
 	ID               string    `json:"id"`
@@ -40,7 +83,7 @@ type TeamOrganizationBinding struct {
 
 func (b TeamOrganizationBinding) valid(account, instance string) bool {
 	return b.Status == "" && b.InstanceID == instance && b.CloudAccountID == account && uuid.MatchString(b.AttemptID) &&
-		uuid.MatchString(b.OrganizationID) && validOrigin(b.DeploymentOrigin) && !b.RedeemedAt.IsZero() && !b.BoundAt.IsZero()
+		uuid.MatchString(b.OrganizationID) && validBindingOrigin(b.DeploymentOrigin) && !b.RedeemedAt.IsZero() && !b.BoundAt.IsZero()
 }
 
 // GetTeamOrganizationBinding returns nil, nil for an unbound allocation.
@@ -58,7 +101,7 @@ func (c *Client) StartTeamOrganizationBinding(ctx context.Context, account, inst
 	}
 	r := request{path: accounts + "/" + account + "/instances/" + instance + "/organization-bindings", key: key, accepted: 201}
 	return call(ctx, c, r, func(a TeamOrganizationBindingAttempt, _ int) bool {
-		return uuid.MatchString(a.ID) && validOrigin(a.CloudOrigin) && validOrigin(a.DeploymentOrigin) && a.AllocationID == instance &&
+		return uuid.MatchString(a.ID) && validBindingOrigin(a.CloudOrigin) && validBindingOrigin(a.DeploymentOrigin) && a.AllocationID == instance &&
 			a.CloudAccountID == account && !a.ExpiresAt.IsZero() && a.ConsoleURL == a.CloudOrigin+"/scoplen/instances/"+instance
 	})
 }

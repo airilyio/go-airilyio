@@ -83,8 +83,10 @@ The default page size is 20, with a maximum of 50.
   only on a loopback development deployment with test billing enabled.
 - A binding lookup returns `nil, nil` for an unbound instance. Keep the attempt
   ID and `ConsoleURL` private. Have the organization owner review and approve
-  the request in the airily.io Console before expiry. A completion with `Status == "pending"`
-  still requires approval. Check the final organization ID.
+  the request in the airily.io Console before expiry. Hosted binding origins
+  always require canonical HTTPS, including during local API development.
+  A completion with `Status == "pending"` still requires approval. Check the
+  final organization ID.
 
 ## Manage deletion protection
 

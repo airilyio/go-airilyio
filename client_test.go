@@ -178,17 +178,40 @@ func TestTeamBinding(t *testing.T) {
 }
 
 func TestTeamBindingRequiresCloudInstanceURL(t *testing.T) {
-	for _, target := range []string{
-		"https://native.invalid/bind-team#" + attemptID,
-		"https://service.invalid/scoplen/instances/other",
+	const cloud = "https://service.invalid"
+	const native = "https://native.invalid"
+	const path = "/scoplen/instances/" + testID
+	for _, tc := range []struct{ origin, deployment, target string }{
+		{cloud, native, native + "/bind-team#" + attemptID},
+		{cloud, native, cloud + "/scoplen/instances/other"},
+		{"http://127.0.0.1", native, "http://127.0.0.1" + path},
+		{cloud, "http://[::1]", cloud + path},
+		{cloud, "https://native.invalid:443", cloud + path},
+		{cloud, "https://Native.invalid", cloud + path},
+		{cloud, "https://native..invalid", cloud + path},
+		{cloud, "https://127.1", cloud + path},
+		{cloud, "https://[::ffff:192.0.2.1]", cloud + path},
 	} {
 		c := setup(t, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(201)
-			fmt.Fprintf(w, `{"data":{"id":"%s","cloud_origin":"https://service.invalid","deployment_origin":"https://native.invalid","allocation_id":"%s","cloud_account_id":"acct","expires_at":"2026-02-12T12:00:00Z","console_url":"%s"}}`, attemptID, testID, target)
+			fmt.Fprintf(w, `{"data":{"id":"%s","cloud_origin":"%s","deployment_origin":"%s","allocation_id":"%s","cloud_account_id":"acct","expires_at":"2026-02-12T12:00:00Z","console_url":"%s"}}`, attemptID, tc.origin, tc.deployment, testID, tc.target)
 		})
 		_, err := c.StartTeamOrganizationBinding(t.Context(), "acct", testID, "link-1")
 		checkError(t, err, "INVALID_RESPONSE", true)
+	}
+}
+
+func TestTeamBindingCanonicalOrigins(t *testing.T) {
+	for _, origin := range []string{"https://[::1]:8443", "https://[::ffff:c000:201]", "https://127.0.0.1", "https://native.invalid"} {
+		c := setup(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"data":{"instance_id":"%s","cloud_account_id":"acct","deployment_origin":"%s","attempt_id":"%s","organization_id":"01978776-b7b8-742d-b428-cfbfcbe0fb7d","redeemed_at":"2026-02-12T12:00:00Z","bound_at":"2026-02-12T12:00:01Z"}}`, testID, origin, attemptID)
+		})
+		v, err := c.GetTeamOrganizationBinding(t.Context(), "acct", testID)
+		if err != nil || v == nil || v.DeploymentOrigin != origin {
+			t.Error("valid hosted origin rejected", err)
+		}
 	}
 }
 
