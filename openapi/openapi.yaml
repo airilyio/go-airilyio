@@ -196,6 +196,71 @@ paths:
         "401": { $ref: '#/components/responses/RequestError' }
         "404": { $ref: '#/components/responses/RequestError' }
         "503": { $ref: '#/components/responses/RequestError' }
+  /api/v1/accounts/{account_id}/instances/{instance_id}/retirement:
+    parameters:
+      - $ref: '#/components/parameters/AccountID'
+      - in: path
+        name: instance_id
+        required: true
+        description: Canonical hosted Personal instance ID.
+        schema: { $ref: '#/components/schemas/InstanceIdentifier' }
+    get:
+      operationId: getInstanceRetirement
+      summary: Check deletion protection, deadlines and current authority
+      description: Requires cloud.instances:read on the account.
+      security:
+        - PlatformPrincipal: []
+      responses:
+        "200": { $ref: '#/components/responses/Retirement' }
+        "400": { $ref: '#/components/responses/RequestError' }
+        "401": { $ref: '#/components/responses/RequestError' }
+        "404": { $ref: '#/components/responses/RequestError' }
+        "503": { $ref: '#/components/responses/RequestError' }
+    post:
+      operationId: changeInstanceRetirement
+      summary: Change protection, schedule deletion or cancel before the deadline
+      description: >-
+        Requires cloud.instances:read on the account and cloud.instances:destroy
+        on the exact instance. Use the most recent revision. An exact replay
+        returns the current state. A conflict requires a fresh read.
+      security:
+        - PlatformPrincipal: []
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,95}$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action, revision]
+              properties:
+                action: { type: string, enum: [protect, unprotect, schedule, cancel] }
+                revision: { type: integer, format: int64, minimum: 0 }
+                confirmation:
+                  type: string
+                  description: Repeat the exact instance ID for unprotect and schedule.
+              if:
+                properties:
+                  action: { enum: [unprotect, schedule] }
+              then:
+                required: [confirmation]
+                properties:
+                  confirmation: { $ref: '#/components/schemas/InstanceIdentifier' }
+              else:
+                properties:
+                  confirmation: { const: '' }
+      responses:
+        "200": { $ref: '#/components/responses/Retirement' }
+        "400": { $ref: '#/components/responses/RequestError' }
+        "401": { $ref: '#/components/responses/RequestError' }
+        "404": { $ref: '#/components/responses/RequestError' }
+        "409": { $ref: '#/components/responses/RequestError' }
+        "503": { $ref: '#/components/responses/RequestError' }
   /api/v1/accounts/{account_id}/instances/{instance_id}/organization-bindings:
     parameters:
       - $ref: '#/components/parameters/AccountID'
@@ -212,7 +277,7 @@ paths:
         - PlatformPrincipal: []
       responses:
         "201":
-          description: The original attempt and trusted native Console link.
+          description: The original attempt and a link to the Team instance in the airily.io Console.
           content:
             application/json:
               schema:
@@ -422,6 +487,30 @@ components:
       required: true
       schema: { $ref: '#/components/schemas/InstanceIdentifier' }
   responses:
+    Retirement:
+      description: Latest protection and retirement status for a hosted Personal instance.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data:
+                type: object
+                required: [instance_id, revision, deletion_protected, state, can_cancel, grace_seconds, can_manage]
+                properties:
+                  instance_id: { $ref: '#/components/schemas/InstanceIdentifier' }
+                  revision: { type: integer, format: int64, minimum: 0 }
+                  deletion_protected: { type: boolean }
+                  state: { type: string, enum: [active, scheduled, review, retired] }
+                  due_at: { type: string, format: date-time }
+                  activation_deadline: { type: string, format: date-time }
+                  can_cancel:
+                    type: boolean
+                    description: The cancellation window is open. The caller also needs can_manage.
+                  retired_at: { type: string, format: date-time }
+                  grace_seconds: { type: integer, minimum: 3600, maximum: 31536000 }
+                  can_manage: { type: boolean }
     RequestError:
       description: Invalid request, unauthenticated principal, inaccessible resource, conflict, or unavailable required dependency.
       content:
@@ -557,14 +646,17 @@ components:
       required: [id, kind, reference, amount, recorded_at]
       properties:
         id: { type: string, pattern: '^ble_[a-f0-9]{32}$' }
-        kind: { type: string, enum: [credit, credit_reversal, budget_release, usage_charge, usage_charge_reversal, instance_charge] }
+        kind: { type: string, enum: [credit, credit_reversal, budget_release, usage_charge, usage_charge_reversal, instance_charge, instance_charge_reversal] }
         reference: { type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$' }
         amount:
           description: Exact signed USD change. An unused budget release has zero cash movement.
           type: string
           pattern: '^-?(0|[1-9][0-9]*)(\.[0-9]{1,18})?$'
         reverses_id: { type: string, pattern: '^ble_[a-f0-9]{32}$' }
-        instance_id: { $ref: '#/components/schemas/InstanceIdentifier' }
+        instance_id:
+          oneOf:
+            - $ref: '#/components/schemas/InstanceIdentifier'
+            - { type: string, pattern: '^vps_[a-f0-9]{32}$' }
         budget_id: { type: string, pattern: '^bud_[a-f0-9]{32}$' }
         source: { type: string, pattern: '^[a-z][a-z0-9_]{0,63}$' }
         event_id: { type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$' }
@@ -593,7 +685,7 @@ components:
                   unit: { const: seconds }
         - if:
             properties:
-              kind: { enum: [credit_reversal, usage_charge_reversal] }
+              kind: { enum: [credit_reversal, usage_charge_reversal, instance_charge_reversal] }
           then:
             required: [reverses_id]
         - if:
@@ -611,9 +703,18 @@ components:
                 required: [interval_start, interval_end]
         - if:
             properties:
-              kind: { const: instance_charge }
+              kind: { enum: [instance_charge, instance_charge_reversal] }
           then:
-            required: [instance_id, price_version_id, pricing]
+            required: [instance_id]
+            if:
+              properties:
+                instance_id: { pattern: '^vps_' }
+            then:
+              description: The sandbox VPS charge uses an accepted quote instead of a usage price.
+              properties:
+                kind: { const: instance_charge }
+            else:
+              required: [price_version_id, pricing]
     Account:
       type: object
       required: [id, name, kind]
@@ -720,4 +821,4 @@ components:
           properties:
             code:
               type: string
-              enum: [INVALID_QUERY, INVALID_CURSOR, INVALID_REQUEST, INVALID_AVAILABILITY_ZONE, UNAUTHENTICATED, NOT_FOUND, IDEMPOTENCY_CONFLICT, ORGANIZATION_BINDING_CONFLICT, OFFERING_UNAVAILABLE, PERSONAL_ALREADY_ALLOCATED, PERSONAL_CAPACITY_EXHAUSTED, PERSONAL_ACTIVATION_RATE_LIMITED, UNAVAILABLE]
+              enum: [INVALID_QUERY, INVALID_CURSOR, INVALID_REQUEST, INVALID_AVAILABILITY_ZONE, UNAUTHENTICATED, NOT_FOUND, IDEMPOTENCY_CONFLICT, RETIREMENT_CONFLICT, ORGANIZATION_BINDING_CONFLICT, OFFERING_UNAVAILABLE, PERSONAL_ALREADY_ALLOCATED, PERSONAL_CAPACITY_EXHAUSTED, PERSONAL_ACTIVATION_RATE_LIMITED, UNAVAILABLE]

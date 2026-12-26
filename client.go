@@ -97,7 +97,7 @@ func responseCode(body []byte) string {
 	if json.Unmarshal(body, &envelope) == nil {
 		switch code := envelope.Error.Code; code {
 		case "INVALID_QUERY", "INVALID_CURSOR", "INVALID_REQUEST", "INVALID_AVAILABILITY_ZONE",
-			"UNAUTHENTICATED", "NOT_FOUND", "IDEMPOTENCY_CONFLICT", "ORGANIZATION_BINDING_CONFLICT",
+			"UNAUTHENTICATED", "NOT_FOUND", "IDEMPOTENCY_CONFLICT", "ORGANIZATION_BINDING_CONFLICT", "RETIREMENT_CONFLICT",
 			"OFFERING_UNAVAILABLE", "PERSONAL_ALREADY_ALLOCATED", "PERSONAL_CAPACITY_EXHAUSTED",
 			"PERSONAL_ACTIVATION_RATE_LIMITED", "UNAVAILABLE":
 			return code
@@ -110,7 +110,7 @@ type request struct {
 	path  string
 	query url.Values
 	key   string
-	input *CreateInstanceRequest
+	input any
 	// A nonzero status specifies the expected write response.
 	accepted int
 }
@@ -181,7 +181,8 @@ func call[T any](ctx context.Context, c *Client, r request, valid func(T, int) b
 		Error json.RawMessage `json:"error"`
 	}
 	var result T
-	if (!write && status != http.StatusOK) || (write && status != r.accepted && !(r.accepted == http.StatusOK && status == http.StatusAccepted)) ||
+	pendingBinding := r.input == nil && r.accepted == http.StatusOK && status == http.StatusAccepted
+	if (!write && status != http.StatusOK) || (write && status != r.accepted && !pendingBinding) ||
 		contentType != "application/json" || json.Unmarshal(data, &envelope) != nil || envelope.Error != nil ||
 		json.Unmarshal(envelope.Data, &result) != nil || !valid(result, status) {
 		return zero, &Error{Code: "INVALID_RESPONSE", Status: status, Uncertain: write}

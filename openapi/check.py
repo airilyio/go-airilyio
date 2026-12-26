@@ -24,7 +24,7 @@ for path, item in spec["paths"].items():
         operations.add(method)
         assert operation["security"] == [{"PlatformPrincipal": []}], name
         keys = [p for p in operation.get("parameters", []) if p.get("name") == "Idempotency-Key"]
-        if name in {"createInstance", "startTeamOrganizationBinding"}:
+        if name in {"createInstance", "startTeamOrganizationBinding", "changeInstanceRetirement"}:
             assert verb == "post" and len(keys) == 1 and keys[0]["in"] == "header" and keys[0]["required"], name
         else:
             assert not keys, name
